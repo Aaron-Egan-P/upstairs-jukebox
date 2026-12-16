@@ -125,9 +125,11 @@ function checkRoomPin(request, env) {
   }
 }
 
-function checkPlayer(request, env) {
+function checkPlayer(request, env, url) {
   const auth = request.headers.get("authorization") || "";
-  if (!env.PLAYER_TOKEN || auth !== `Bearer ${env.PLAYER_TOKEN}`) {
+  const qtoken = url ? url.searchParams.get("token") : null;
+  const ok = env.PLAYER_TOKEN && (auth === `Bearer ${env.PLAYER_TOKEN}` || qtoken === env.PLAYER_TOKEN);
+  if (!ok) {
     throw new HttpError(401, "Player token missing or wrong.");
   }
 }
@@ -142,6 +144,29 @@ async function route(request, env, url) {
   if (path === "/api/player/poll" && method === "POST") {
     checkPlayer(request, env);
     return json(await playerPoll(db, await body(request)));
+  }
+
+  // Browser player: turn "some song name" into a YouTube video id.
+  if (path === "/api/player/resolve" && method === "GET") {
+    checkPlayer(request, env);
+    return json(await resolveSearch(url.searchParams.get("q") || ""));
+  }
+
+  // Browser player: relay a station's stream over HTTPS, so http:// streams
+  // aren't blocked as mixed content. Only stations in the list can be relayed.
+  let rm;
+  if ((rm = path.match(/^\/api\/player\/radio\/([\w-]+)$/)) && method === "GET") {
+    checkPlayer(request, env, url);
+    const st = await db.prepare("SELECT url FROM stations WHERE id = ?").bind(rm[1]).first();
+    if (!st) throw new HttpError(404, "Station not found.");
+    const upstream = await fetch(st.url, { headers: { "user-agent": "upstairs-jukebox/1.0", "icy-metadata": "0" } });
+    if (!upstream.ok || !upstream.body) throw new HttpError(502, "The station's stream isn't answering.");
+    return new Response(upstream.body, {
+      headers: {
+        "content-type": upstream.headers.get("content-type") || "audio/mpeg",
+        "cache-control": "no-store",
+      },
+    });
   }
 
   checkRoomPin(request, env);
@@ -342,8 +367,8 @@ async function playerPoll(db, b) {
   if (now) {
     want = { key: "t:" + now.id, src: now.src, kind: "track" };
   } else if (s.radio) {
-    const st = await db.prepare("SELECT id, url FROM stations WHERE id = ?").bind(s.radio).first();
-    if (st) want = { key: "r:" + st.id, src: st.url, kind: "radio" };
+    const st = await db.prepare("SELECT id, url, name FROM stations WHERE id = ?").bind(s.radio).first();
+    if (st) want = { key: "r:" + st.id, src: st.url, kind: "radio", name: st.name };
   }
 
   await db.batch(stmts);
@@ -407,6 +432,28 @@ async function resolveInput(raw) {
 
   // Plain text: play the top YouTube result.
   return { src: `ytsearch1:${input}`, title: input, artist: "Top YouTube result", thumb: null, needsTitle: true };
+}
+
+// ---------- search for the browser player ----------
+
+async function resolveSearch(q) {
+  q = q.replace(/^ytsearch\d*:/, "").trim();
+  if (!q) throw new HttpError(400, "Nothing to search for.");
+  const r = await fetch(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=en`, {
+    headers: { "accept-language": "en-AU,en;q=0.9", "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36" },
+  });
+  if (!r.ok) throw new HttpError(502, "YouTube search didn't answer.");
+  const html = await r.text();
+  const m = html.match(/"videoRenderer":\{"videoId":"([\w-]{11})"/) || html.match(/"videoId":"([\w-]{11})"/);
+  if (!m) throw new HttpError(404, "No YouTube result for that.");
+  const id = m[1];
+  let title = q, artist = "";
+  try {
+    const o = await (await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent("https://www.youtube.com/watch?v=" + id)}`)).json();
+    title = o.title || title;
+    artist = cleanArtist(o.author_name || "");
+  } catch {}
+  return { id, title, artist };
 }
 
 // ---------- station finder (radio-browser.info) ----------

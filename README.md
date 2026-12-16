@@ -6,6 +6,7 @@ the good speakers. Radio fills in whenever the queue is empty.
 
 - `public/index.html` – the page (served by the Worker)
 - `src/index.js` – Cloudflare Worker API, stores everything in D1
+- `public/player.html` – browser player (laptop alternative to the Pi), at `/player`
 - `pi/` – the player that runs on the Pi (mpv + yt-dlp)
 
 ## 1. Deploy the Worker
@@ -46,6 +47,19 @@ journalctl -u jukebox -f
 Using USB speakers instead of the jack: run `mpv --audio-device=help`, put the
 `alsa/...` name into `AUDIO_DEVICE` in `/etc/jukebox.env`, then
 `sudo systemctl restart jukebox`.
+
+## Or: play from a laptop instead of the Pi
+
+Open `https://upstairs-jukebox.<your-subdomain>.workers.dev/player` on the laptop
+with the good speakers, paste the `PLAYER_TOKEN` once, and click **Start playing**.
+Leave the tab open. It uses YouTube's embedded player, so:
+
+- songs whose owners block embedding are skipped automatically
+- only YouTube links and typed song names play (other links are skipped)
+- ads show unless that browser is signed into YouTube Premium
+- radio streams are relayed through the Worker, so `http://` stations still work
+
+Run one player at a time: the Pi or the browser tab, not both.
 
 ## Cloudflare free-plan usage
 

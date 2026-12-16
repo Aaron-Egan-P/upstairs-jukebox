@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1d3440">
+<title>Jukebox player</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d3440'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23f4b544' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%23f4b544'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Doto:wght@800&family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --petrol: #1d3440; --petrol-deep: #142730; --petrol-line: #2e4a57; --glass: #0d1a1f;
+    --amber: #f4b544; --paper: #e7ebe6; --ink: #17252b; --muted: #5b6c73;
+    --panel-text: #d7e2e4; --panel-muted: #8fa6ad; --danger: #b3412f;
+    --body: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
+    --dot: "Doto", "Schibsted Grotesk", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--body); color: var(--ink); background: var(--paper); line-height: 1.45; }
+  button, input { font: inherit; }
+  :focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 18px 20px 48px; display: grid; gap: 20px; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.15rem; }
+  .brand svg { width: 28px; height: 28px; }
+  .topbar a { color: var(--muted); font-size: 0.92rem; }
+  .deck { background: var(--petrol); color: var(--panel-text); border-radius: 22px; padding: 18px; display: grid; gap: 16px; }
+  .screen { position: relative; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden; background: var(--glass); }
+  .screen #yt, .screen iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  .radio-face { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 20px; }
+  .radio-face.show { display: grid; }
+  .radio-face .freq { font-family: var(--dot); font-weight: 800; color: var(--amber); font-size: clamp(1.8rem, 6vw, 3.2rem); text-shadow: 0 0 14px rgba(244,181,68,.45); }
+  .radio-face p { margin: 6px 0 0; color: var(--panel-muted); }
+  .readout { display: grid; gap: 4px; min-width: 0; }
+  .readout .t { font-family: var(--dot); font-weight: 800; color: var(--amber); font-size: 1.5rem; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 0 10px rgba(244,181,68,.4); }
+  .readout .s { color: var(--panel-muted); font-size: 0.92rem; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 0.9rem; color: var(--panel-muted); }
+  .row b { color: var(--panel-text); font-weight: 600; }
+  .lamp { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #6f8188; margin-right: 6px; vertical-align: 1px; }
+  .lamp.on { background: #3fae6a; box-shadow: 0 0 0 3px rgba(63,174,106,.2); }
+  .lamp.err { background: #d9604a; }
+
+  .gate { position: absolute; inset: 0; background: rgba(13, 26, 31, 0.92); display: grid; place-items: center; padding: 20px; z-index: 2; }
+  .gate[hidden] { display: none; }
+  .gate form { width: min(420px, 100%); display: grid; gap: 12px; text-align: center; }
+  .gate h1 { margin: 0; color: #fff; font-size: 1.5rem; }
+  .gate p { margin: 0; color: var(--panel-muted); }
+  .gate input { min-height: 48px; border-radius: 12px; border: 0; padding: 0 14px; background: var(--petrol-deep); color: var(--panel-text); box-shadow: inset 0 0 0 1px var(--petrol-line); }
+  .btn { min-height: 52px; border: 0; border-radius: 12px; background: var(--amber); color: #2a1d05; font-weight: 700; font-size: 1.05rem; cursor: pointer; }
+  .btn:hover { background: #f7c264; }
+
+  .notes { display: grid; gap: 8px; color: var(--muted); font-size: 0.92rem; }
+  .notes h2 { margin: 0; color: var(--ink); font-size: 1.05rem; }
+  .notes ul { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; }
+  .log { font-size: 0.86rem; color: var(--muted); }
+  .log li { list-style: none; }
+  .log ul { margin: 0; padding: 0; display: grid; gap: 2px; }
+  .linkish { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font-size: 0.88rem; justify-self: start; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#1d3440"/><circle cx="16" cy="16" r="9" fill="none" stroke="#f4b544" stroke-width="2.5"/><circle cx="16" cy="16" r="2.5" fill="#f4b544"/></svg>
+      Jukebox player
+    </div>
+    <a href="/" target="_blank" rel="noopener">Open the queue page</a>
+  </header>
+
+  <section class="deck" aria-label="Player">
+    <div class="screen">
+      <div id="yt"></div>
+      <div class="radio-face" id="radioFace">
+        <div><div class="freq" id="radioName">Radio</div><p>Live radio. Plays until someone queues a song.</p></div>
+      </div>
+      <div class="gate" id="gate">
+        <form id="gateForm">
+          <h1>Start the player</h1>
+          <p id="gateMsg">This tab plays the queue through this computer's speakers. Browsers need one click before they'll play sound.</p>
+          <input id="tokenIn" aria-label="Player token" placeholder="Player token" autocomplete="off" hidden>
+          <button class="btn" type="submit">Start playing</button>
+        </form>
+      </div>
+    </div>
+    <div class="readout">
+      <div class="t" id="title">Waiting</div>
+      <div class="s" id="sub">Nothing queued yet.</div>
+    </div>
+    <div class="row">
+      <span><span class="lamp" id="lamp"></span><b id="conn">Not started</b></span>
+      <span>Volume <b id="vol">–</b></span>
+      <span id="pausedTag" hidden><b>Paused from the queue page</b></span>
+    </div>
+  </section>
+
+  <section class="notes">
+    <h2>Keep this tab open</h2>
+    <ul>
+      <li>Leave this tab open and the laptop awake. Closing the lid or sleeping stops the music.</li>
+      <li>Run one player at a time. If the Pi is also running, turn one of them off.</li>
+      <li>Songs whose owners block embedded playback are skipped automatically.</li>
+      <li>To keep Teams calls separate, send this browser to the speakers in Windows Settings, System, Sound, Volume mixer.</li>
+    </ul>
+    <div class="log" aria-live="polite"><ul id="log"></ul></div>
+    <button class="linkish" id="forget" type="button">Forget the player token on this computer</button>
+  </section>
+</div>
+
+<audio id="radio" preload="none"></audio>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+    del(k) { try { localStorage.removeItem(k); } catch {} },
+  };
+  let token = store.get("jb-player-token") || "";
+
+  // ---------- state ----------
+  let yt = null, ytReady = false;
+  let started = false;
+  let cur = { key: "", kind: null, title: "", artist: "", ytid: null, startedAt: 0 };
+  let finishedKey = null;
+  let meta = null;              // { ytid, title, artist } for a song the server only knew as a search
+  let volume = 60, paused = false;
+  let radioRetryAt = 0;
+  let busy = false;
+
+  const radio = $("radio");
+
+  function log(msg) {
+    const li = document.createElement("li");
+    li.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + "  " + msg;
+    const ul = $("log");
+    ul.prepend(li);
+    while (ul.children.length > 6) ul.lastChild.remove();
+  }
+  function setConn(state, text) {
+    $("lamp").className = "lamp" + (state === "on" ? " on" : state === "err" ? " err" : "");
+    $("conn").textContent = text;
+  }
+  function show(title, sub) { $("title").textContent = title; $("sub").textContent = sub; }
+
+  // ---------- YouTube IFrame API ----------
+  const tag = document.createElement("script");
+  tag.src = "https://www.youtube.com/iframe_api";
+  document.head.appendChild(tag);
+  window.onYouTubeIframeAPIReady = () => {
+    yt = new YT.Player("yt", {
+      width: "100%", height: "100%",
+      playerVars: { autoplay: 1, controls: 0, disablekb: 1, playsinline: 1, rel: 0, modestbranding: 1 },
+      events: {
+        onReady: () => { ytReady = true; yt.setVolume(volume); },
+        onStateChange: (e) => {
+          if (e.data === YT.PlayerState.ENDED && cur.kind === "track") {
+            finishedKey = cur.key; log("Finished: " + cur.title);
+            tick();
+          }
+          if (e.data === YT.PlayerState.PLAYING && cur.kind === "track" && !meta) {
+            const d = yt.getVideoData ? yt.getVideoData() : null;
+            if (d && d.title && cur.title !== d.title) { cur.title = d.title; show(d.title, d.author || ""); }
+          }
+        },
+        onError: (e) => {
+          if (cur.kind !== "track") return;
+          const why = e.data === 101 || e.data === 150 ? "the owner blocks playback outside YouTube" : "YouTube couldn't play it (" + e.data + ")";
+          log("Skipped " + (cur.title || "a song") + ": " + why);
+          finishedKey = cur.key;
+          tick();
+        },
+      },
+    });
+  };
+
+  function ytIdFrom(src) {
+    try {
+      const u = new URL(src);
+      if (u.hostname === "youtu.be") return u.pathname.slice(1, 12);
+      return u.searchParams.get("v");
+    } catch { return null; }
+  }
+
+  // ---------- talking to the Worker ----------
+  async function api(path, opts = {}) {
+    const res = await fetch("/api" + path, {
+      method: opts.method || "GET",
+      headers: { "content-type": "application/json", authorization: "Bearer " + token },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    let data = {};
+    try { data = await res.json(); } catch {}
+    if (res.status === 401) { stopAll(); started = false; askToken("That player token didn't work. Check it and try again."); throw new Error("bad token"); }
+    if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+    return data;
+  }
+
+  // ---------- playback ----------
+  function stopAll() {
+    if (ytReady) { try { yt.stopVideo(); } catch {} }
+    radio.pause(); radio.removeAttribute("src"); radio.load();
+    $("radioFace").classList.remove("show");
+  }
+
+  async function startTrack(want) {
+    stopAll();
+    meta = null;
+    let id = ytIdFrom(want.src);
+    if (!id && want.src.startsWith("ytsearch")) {
+      show("Searching YouTube…", want.src.replace(/^ytsearch\d*:/, ""));
+      try {
+        const r = await api("/player/resolve?q=" + encodeURIComponent(want.src));
+        id = r.id; meta = { ytid: r.id, title: r.title, artist: r.artist };
+      } catch (e) { log("No result for " + want.src.replace(/^ytsearch\d*:/, "") + ", skipped"); }
+    }
+    if (!id) {
+      if (!want.src.startsWith("ytsearch")) log("Skipped a non-YouTube link: this tab can only play YouTube");
+      cur = { key: want.key, kind: "track", title: "", startedAt: Date.now() };
+      finishedKey = want.key;
+      return;
+    }
+    cur = { key: want.key, kind: "track", title: meta ? meta.title : "", ytid: id, startedAt: Date.now() };
+    show(meta ? meta.title : "Loading…", meta ? meta.artist : "");
+    yt.setVolume(volume);
+    yt.loadVideoById(id);
+    if (paused) setTimeout(() => yt.pauseVideo(), 400);
+    log("Playing " + (meta ? meta.title : id));
+  }
+
+  function startRadio(want, station) {
+    stopAll();
+    cur = { key: want.key, kind: "radio", title: station, startedAt: Date.now() };
+    const stationId = want.key.slice(2);
+    radio.src = want.src.startsWith("https://") ? want.src : `/api/player/radio/${stationId}?token=${encodeURIComponent(token)}`;
+    radio.volume = volume / 100;
+    $("radioName").textContent = station || "Radio";
+    $("radioFace").classList.add("show");
+    show(station || "Radio", "Live radio");
+    if (!paused) radio.play().catch((e) => log("Radio wouldn't start: " + e.message));
+    log("Radio: " + (station || want.src));
+  }
+
+  radio.addEventListener("error", () => {
+    if (cur.kind !== "radio") return;
+    log("Radio stream dropped, retrying in 5 seconds");
+    cur = { key: "", kind: null };
+    radioRetryAt = Date.now() + 5000;
+  });
+
+  function applyLevels() {
+    $("vol").textContent = volume;
+    $("pausedTag").hidden = !paused;
+    if (cur.kind === "track" && ytReady) {
+      yt.setVolume(volume);
+      const st = yt.getPlayerState();
+      if (paused && st === YT.PlayerState.PLAYING) yt.pauseVideo();
+      if (!paused && st === YT.PlayerState.PAUSED) yt.playVideo();
+    }
+    if (cur.kind === "radio") {
+      radio.volume = volume / 100;
+      if (paused && !radio.paused) radio.pause();
+      if (!paused && radio.paused && radio.src) radio.play().catch(() => {});
+    }
+  }
+
+  async function tick() {
+    if (!started || busy || !ytReady) return;
+    busy = true;
+    try {
+      const report = { key: finishedKey || cur.key, finished: !!finishedKey };
+      if (cur.kind === "track" && ytReady && !finishedKey) {
+        const pos = yt.getCurrentTime(), dur = yt.getDuration();
+        if (Number.isFinite(pos)) report.pos = Math.round(pos * 10) / 10;
+        if (Number.isFinite(dur) && dur > 0) report.dur = Math.round(dur * 10) / 10;
+        if (meta) Object.assign(report, meta);
+        else {
+          const d = yt.getVideoData ? yt.getVideoData() : null;
+          if (d && d.title && Date.now() - cur.startedAt > 3000) { report.title = d.title; report.artist = d.author; report.ytid = d.video_id; }
+        }
+      }
+
+      const want = await api("/player/poll", { method: "POST", body: report });
+      setConn("on", "Connected");
+      if (finishedKey) { cur = { key: "", kind: null }; finishedKey = null; if (!want.key) show("Waiting", "Nothing queued, and the radio is off."); }
+      volume = Number(want.volume ?? 60);
+      paused = !!want.paused;
+
+      if ((want.key || "") !== cur.key) {
+        if (!want.key) {
+          stopAll(); cur = { key: "", kind: null };
+          show("Waiting", "Nothing queued, and the radio is off.");
+        } else if (want.kind === "track") {
+          await startTrack(want);
+        } else if (want.kind === "radio" && Date.now() >= radioRetryAt) {
+          startRadio(want, want.name);
+        }
+      }
+      applyLevels();
+    } catch (e) {
+      if (e.message !== "bad token") { setConn("err", "Can't reach the jukebox, retrying"); }
+    } finally {
+      busy = false;
+    }
+  }
+
+  // Timers in a Web Worker keep ticking in a background tab, unlike setInterval on the page.
+  const ticker = new Worker(URL.createObjectURL(new Blob(["setInterval(() => postMessage(0), 3000);"], { type: "text/javascript" })));
+  ticker.onmessage = () => tick();
+
+  // ---------- start gate ----------
+  function askToken(msg) {
+    $("gate").hidden = false;
+    $("tokenIn").hidden = false;
+    $("gateMsg").textContent = msg || "Paste the player token (the PLAYER_TOKEN secret you set in Cloudflare). This computer remembers it.";
+    setTimeout(() => $("tokenIn").focus(), 50);
+  }
+  if (!token) askToken();
+
+  $("gateForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!$("tokenIn").hidden) {
+      const t = $("tokenIn").value.trim();
+      if (!t) { $("tokenIn").focus(); return; }
+      token = t; store.set("jb-player-token", t);
+    }
+    // Unlock audio for this tab with the click.
+    radio.muted = true; radio.play().catch(() => {}); radio.pause(); radio.muted = false;
+    $("gate").hidden = true;
+    started = true;
+    setConn("", "Starting");
+    if (!ytReady) { log("Waiting for YouTube's player to load"); }
+    tick();
+  });
+
+  $("forget").addEventListener("click", () => {
+    store.del("jb-player-token"); token = ""; started = false; stopAll(); askToken();
+  });
+
+  window.addEventListener("beforeunload", (e) => { if (started) { e.preventDefault(); e.returnValue = ""; } });
+})();
+</script>
+</body>
+</html>
