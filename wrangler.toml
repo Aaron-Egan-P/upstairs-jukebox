@@ -8,8 +8,8 @@ directory = "./public"
 [[d1_databases]]
 binding = "DB"
 database_name = "upstairs-jukebox"
-# Paste the id that `npx wrangler d1 create upstairs-jukebox` prints:
-database_id = "PASTE_D1_DATABASE_ID_HERE"
+
+database_id = "e061b094-5297-4b52-9c5a-4b4f57de8678"
 
 [vars]
 # How many people must vote before a song is skipped.
