@@ -758,6 +758,13 @@
     await refresh();
   });
 
+  // Always open the player in its own tab (some browsers and installed web apps ignore target="_blank").
+  $("status").addEventListener("click", (e) => {
+    e.preventDefault();
+    const w = window.open("/player", "jukebox-player");
+    if (!w) location.href = "/player";
+  });
+
   updateNameUi();
   refresh().then(schedule);
 })();
