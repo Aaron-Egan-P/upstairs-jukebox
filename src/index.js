@@ -153,20 +153,24 @@ async function route(request, env, url) {
   }
 
   // Browser player: relay a station's stream over HTTPS, so http:// streams
-  // aren't blocked as mixed content. Only stations in the list can be relayed.
+  // aren't blocked as mixed content and HLS streams don't hit CORS limits.
+  // Only stations in the list (and files on the same streaming host) can be relayed.
   let rm;
   if ((rm = path.match(/^\/api\/player\/radio\/([\w-]+)$/)) && method === "GET") {
     checkPlayer(request, env, url);
     const st = await db.prepare("SELECT url FROM stations WHERE id = ?").bind(rm[1]).first();
     if (!st) throw new HttpError(404, "Station not found.");
-    const upstream = await fetch(st.url, { headers: { "user-agent": "upstairs-jukebox/1.0", "icy-metadata": "0" } });
-    if (!upstream.ok || !upstream.body) throw new HttpError(502, "The station's stream isn't answering.");
-    return new Response(upstream.body, {
-      headers: {
-        "content-type": upstream.headers.get("content-type") || "audio/mpeg",
-        "cache-control": "no-store",
-      },
-    });
+    let target = st.url;
+    const part = url.searchParams.get("u");
+    if (part) {
+      const base = new URL(st.url).hostname.split(".").slice(1).join(".");
+      const host = new URL(part).hostname;
+      if (!base.includes(".") || !(host === base || host.endsWith("." + base))) {
+        throw new HttpError(403, "That file isn't on this station's streaming server.");
+      }
+      target = part;
+    }
+    return relayStream(target, rm[1], url.searchParams.get("token") || "");
   }
 
   checkRoomPin(request, env);
@@ -432,6 +436,35 @@ async function resolveInput(raw) {
 
   // Plain text: play the top YouTube result.
   return { src: `ytsearch1:${input}`, title: input, artist: "Top YouTube result", thumb: null, needsTitle: true };
+}
+
+// ---------- stream relay for the browser player ----------
+
+function isPlaylist(u, type) {
+  return /\.m3u8(\?|$)/i.test(u) || /mpegurl/i.test(type || "");
+}
+
+async function relayStream(target, sid, token) {
+  const upstream = await fetch(target, { headers: { "user-agent": "upstairs-jukebox/1.0", "icy-metadata": "0" } });
+  if (!upstream.ok || !upstream.body) throw new HttpError(502, "The station's stream isn't answering.");
+  const type = upstream.headers.get("content-type") || "";
+  if (isPlaylist(upstream.url || target, type)) {
+    // Point every segment / sub-playlist back through this relay.
+    const base = upstream.url || target;
+    const text = await upstream.text();
+    const out = text.split(/\r?\n/).map((line) => {
+      const t = line.trim();
+      if (!t || t.startsWith("#")) {
+        return line.replace(/URI="([^"]+)"/g, (_, u) =>
+          `URI="/api/player/radio/${sid}?token=${encodeURIComponent(token)}&u=${encodeURIComponent(new URL(u, base).toString())}"`);
+      }
+      return `/api/player/radio/${sid}?token=${encodeURIComponent(token)}&u=${encodeURIComponent(new URL(t, base).toString())}`;
+    }).join("\n");
+    return new Response(out, { headers: { "content-type": "application/vnd.apple.mpegurl", "cache-control": "no-store" } });
+  }
+  return new Response(upstream.body, {
+    headers: { "content-type": type || "audio/mpeg", "cache-control": "no-store" },
+  });
 }
 
 // ---------- search for the browser player ----------

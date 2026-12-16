@@ -172,6 +172,13 @@
     background: var(--petrol-deep); box-shadow: inset 0 0 0 1px var(--petrol-line); color: var(--panel-text);
   }
   .finder-form input::placeholder { color: #6f8a92; }
+  .manual { display: grid; gap: 8px; border-top: 1px solid var(--petrol-line); padding-top: 12px; }
+  .manual p { margin: 0; font-size: 0.9rem; font-weight: 600; color: var(--panel-text); }
+  .manual > input {
+    min-height: 44px; border-radius: var(--radius-ctl); border: 0; padding: 0 12px;
+    background: var(--petrol-deep); box-shadow: inset 0 0 0 1px var(--petrol-line); color: var(--panel-text);
+  }
+  .manual > input::placeholder { color: #6f8a92; }
   .results { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 280px; overflow: auto; }
   .results li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; background: var(--petrol-deep); }
   .results .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -318,6 +325,16 @@
             <button class="btn btn-panel" type="submit">Search</button>
           </form>
           <ul class="results" id="results"></ul>
+          <form class="manual" id="manual">
+            <p>Or paste a stream link</p>
+            <label class="sr-only" for="manName">Station name</label>
+            <input id="manName" placeholder="Station name, e.g. Oldskool 90s" autocomplete="off" maxlength="60">
+            <div class="finder-form">
+              <label class="sr-only" for="manUrl">Stream link</label>
+              <input id="manUrl" placeholder="https://…/playlist.m3u8 or .mp3" autocomplete="off" inputmode="url">
+              <button class="btn btn-amber" type="submit">Add</button>
+            </div>
+          </form>
         </div>
       </details>
     </div>
@@ -709,6 +726,21 @@
       const r = await api("/stations", { method: "POST", body: x });
       toast(`Added ${x.name} to the station list.`);
       b.disabled = true; b.textContent = "Added";
+      await refresh();
+      $("station").value = r.id; render();
+    });
+  });
+
+  $("manual").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = $("manName").value.trim();
+    const url = $("manUrl").value.trim();
+    if (!name) { toast("Give the station a name.", true); $("manName").focus(); return; }
+    if (!/^https?:\/\//i.test(url)) { toast("The stream link should start with http:// or https://", true); $("manUrl").focus(); return; }
+    act(async () => {
+      const r = await api("/stations", { method: "POST", body: { name, url } });
+      $("manName").value = ""; $("manUrl").value = "";
+      toast(`Added ${name} to the station list.`);
       await refresh();
       $("station").value = r.id; render();
     });

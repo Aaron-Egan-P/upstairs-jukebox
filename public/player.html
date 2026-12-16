@@ -110,6 +110,7 @@
 </div>
 
 <audio id="radio" preload="none"></audio>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 
 <script>
 (() => {
@@ -200,8 +201,13 @@
   }
 
   // ---------- playback ----------
+  let hls = null;
+  const relayed = new Set();   // stations whose HLS only works through the relay
+  function stopHls() { if (hls) { try { hls.destroy(); } catch {} hls = null; } }
+
   function stopAll() {
     if (ytReady) { try { yt.stopVideo(); } catch {} }
+    stopHls();
     radio.pause(); radio.removeAttribute("src"); radio.load();
     $("radioFace").classList.remove("show");
   }
@@ -235,8 +241,31 @@
     stopAll();
     cur = { key: want.key, kind: "radio", title: station, startedAt: Date.now() };
     const stationId = want.key.slice(2);
-    radio.src = want.src.startsWith("https://") ? want.src : `/api/player/radio/${stationId}?token=${encodeURIComponent(token)}`;
+    const relayUrl = `/api/player/radio/${stationId}?token=${encodeURIComponent(token)}`;
+    const isHls = /\.m3u8(\?|$)/i.test(want.src);
+    const useRelay = !want.src.startsWith("https://") || relayed.has(stationId);
+    const src = useRelay ? relayUrl : want.src;
     radio.volume = volume / 100;
+    if (isHls && !radio.canPlayType("application/vnd.apple.mpegurl") && window.Hls && Hls.isSupported()) {
+      hls = new Hls({ liveSyncDurationCount: 3, enableWorker: true });
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (!data.fatal || cur.key !== want.key) return;
+        stopHls();
+        if (!useRelay && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          log("Direct stream blocked, switching to the relay");
+          relayed.add(stationId);
+          cur = { key: "", kind: null };     // next tick restarts it through the relay
+        } else {
+          log("Radio stream dropped, retrying in 5 seconds");
+          cur = { key: "", kind: null };
+          radioRetryAt = Date.now() + 5000;
+        }
+      });
+      hls.loadSource(src);
+      hls.attachMedia(radio);
+    } else {
+      radio.src = src;
+    }
     $("radioName").textContent = station || "Radio";
     $("radioFace").classList.add("show");
     show(station || "Radio", "Live radio");
