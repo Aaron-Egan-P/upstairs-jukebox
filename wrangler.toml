@@ -1,0 +1,21 @@
+name = "upstairs-jukebox"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./public"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "upstairs-jukebox"
+# Paste the id that `npx wrangler d1 create upstairs-jukebox` prints:
+database_id = "PASTE_D1_DATABASE_ID_HERE"
+
+[vars]
+# How many people must vote before a song is skipped.
+# Whoever queued the song can always skip it straight away.
+SKIP_VOTES = "2"
+
+# Secrets (set with `npx wrangler secret put <NAME>`, never put them in this file):
+#   PLAYER_TOKEN  required: the Pi sends this to prove it's the player
+#   ROOM_PIN      optional: if set, the page asks for this PIN once per device

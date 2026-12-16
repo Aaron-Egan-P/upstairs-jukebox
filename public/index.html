@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d3440">
+<title>Upstairs Jukebox</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d3440'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23f4b544' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%23f4b544'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Doto:wght@600;800&family=Schibsted+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --petrol: #1d3440;
+    --petrol-deep: #142730;
+    --petrol-line: #2e4a57;
+    --glass: #0d1a1f;
+    --amber: #f4b544;
+    --amber-soft: rgba(244, 181, 68, 0.16);
+    --paper: #e7ebe6;
+    --card: #f4f6f3;
+    --ink: #17252b;
+    --muted: #5b6c73;
+    --line: #c8d0cb;
+    --panel-text: #d7e2e4;
+    --panel-muted: #8fa6ad;
+    --danger: #b3412f;
+    --radius-panel: 22px;
+    --radius-ctl: 12px;
+    --body: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
+    --dot: "Doto", "Schibsted Grotesk", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    font-family: var(--body);
+    font-size: 16px;
+    line-height: 1.45;
+    color: var(--ink);
+    background: var(--paper);
+    min-height: 100vh;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  /* ---------- top bar ---------- */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    max-width: 1120px; margin: 0 auto; padding: 18px 20px 6px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.15rem; letter-spacing: -0.01em; }
+  .brand svg { width: 28px; height: 28px; }
+  .status { display: inline-flex; align-items: center; gap: 8px; font-size: 0.9rem; color: var(--muted); }
+  .status .lamp { width: 9px; height: 9px; border-radius: 50%; background: #9aa7a3; }
+  .status.on .lamp { background: #3fae6a; box-shadow: 0 0 0 3px rgba(63, 174, 106, 0.18); }
+
+  /* ---------- layout ---------- */
+  .layout {
+    max-width: 1120px; margin: 0 auto; padding: 12px 20px 48px;
+    display: grid; gap: 28px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @media (min-width: 900px) {
+    .layout { grid-template-columns: minmax(0, 470px) minmax(0, 1fr); align-items: start; }
+    .deck { position: sticky; top: 16px; }
+  }
+
+  /* ---------- the receiver panel ---------- */
+  .deck {
+    background: var(--petrol);
+    color: var(--panel-text);
+    border-radius: var(--radius-panel);
+    padding: 18px;
+    display: grid; gap: 18px;
+  }
+  .display {
+    background: var(--glass);
+    border-radius: 14px;
+    padding: 16px;
+    display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 14px; align-items: center;
+    box-shadow: inset 0 0 0 1px #1f343c, inset 0 10px 30px rgba(0, 0, 0, 0.45);
+    min-height: 132px;
+  }
+  .art {
+    width: 76px; height: 76px; border-radius: 10px; overflow: hidden;
+    background: #16282f; display: grid; place-items: center;
+  }
+  .art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .art svg { width: 34px; height: 34px; color: #3c5964; }
+  .readout { min-width: 0; }
+  .ticker { overflow: hidden; white-space: nowrap; }
+  .ticker span {
+    display: inline-block;
+    font-family: var(--dot); font-weight: 800;
+    font-size: 1.7rem; line-height: 1.15;
+    color: var(--amber);
+    text-shadow: 0 0 10px rgba(244, 181, 68, 0.45);
+  }
+  .ticker.scroll span { animation: tick var(--tick-time, 12s) linear infinite; padding-right: 3rem; }
+  @keyframes tick {
+    0%, 12% { transform: translateX(0); }
+    88%, 100% { transform: translateX(var(--tick-dist)); }
+  }
+  .sub { margin-top: 6px; font-size: 0.92rem; color: var(--panel-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sub strong { color: var(--panel-text); font-weight: 600; }
+  .progress { margin-top: 12px; display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; font-size: 0.78rem; color: var(--panel-muted); font-variant-numeric: tabular-nums; }
+  .bar { height: 4px; border-radius: 4px; background: #233a43; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--amber); border-radius: 4px; }
+  .progress[hidden] { display: none; }
+
+  .transport { display: grid; grid-template-columns: auto 1fr; gap: 10px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    min-height: 48px; padding: 0 18px; border-radius: var(--radius-ctl);
+    border: 0; cursor: pointer; font-weight: 600;
+    transition: background-color 0.15s, transform 0.08s;
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { cursor: not-allowed; opacity: 0.45; }
+  .btn svg { width: 20px; height: 20px; flex: none; }
+  .btn-panel { background: var(--petrol-deep); color: var(--panel-text); box-shadow: inset 0 0 0 1px var(--petrol-line); }
+  .btn-panel:hover:not(:disabled) { background: #183039; }
+  .btn-amber { background: var(--amber); color: #2a1d05; }
+  .btn-amber:hover:not(:disabled) { background: #f7c264; }
+  .btn-icon { width: 48px; padding: 0; }
+  .skip-count { font-variant-numeric: tabular-nums; font-weight: 500; opacity: 0.85; }
+  .btn.voted { background: var(--amber-soft); color: var(--amber); box-shadow: inset 0 0 0 1px rgba(244, 181, 68, 0.5); }
+
+  .fader { display: grid; grid-template-columns: auto 1fr 3ch; gap: 14px; align-items: center; padding: 4px 2px; }
+  .fader label { font-weight: 600; font-size: 0.95rem; }
+  .fader output { text-align: right; font-variant-numeric: tabular-nums; color: var(--amber); font-weight: 600; }
+  input[type="range"] {
+    -webkit-appearance: none; appearance: none; width: 100%; height: 36px; background: transparent; cursor: pointer; margin: 0;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 8px; border-radius: 8px;
+    background: linear-gradient(to right, var(--amber) 0 var(--val, 60%), #2b444e var(--val, 60%) 100%);
+  }
+  input[type="range"]::-moz-range-track { height: 8px; border-radius: 8px; background: #2b444e; }
+  input[type="range"]::-moz-range-progress { height: 8px; border-radius: 8px; background: var(--amber); }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 26px; height: 26px; margin-top: -9px; border-radius: 50%;
+    background: #f3efe4; border: 3px solid var(--petrol-deep); box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+  }
+  input[type="range"]::-moz-range-thumb {
+    width: 20px; height: 20px; border-radius: 50%; background: #f3efe4; border: 3px solid var(--petrol-deep);
+  }
+
+  .radio { border-top: 1px solid var(--petrol-line); padding-top: 16px; display: grid; gap: 10px; }
+  .radio h2 { margin: 0; font-size: 1rem; font-weight: 600; }
+  .radio p { margin: 0; font-size: 0.86rem; color: var(--panel-muted); }
+  .radio-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+  .select-wrap { position: relative; }
+  .select-wrap select {
+    -webkit-appearance: none; appearance: none; width: 100%; min-height: 48px;
+    background: var(--petrol-deep); color: var(--panel-text);
+    border: 0; box-shadow: inset 0 0 0 1px var(--petrol-line); border-radius: var(--radius-ctl);
+    padding: 0 40px 0 14px; cursor: pointer;
+  }
+  .select-wrap::after {
+    content: ""; position: absolute; right: 16px; top: 50%; width: 8px; height: 8px; margin-top: -6px;
+    border-right: 2px solid var(--panel-muted); border-bottom: 2px solid var(--panel-muted); transform: rotate(45deg); pointer-events: none;
+  }
+  details.finder summary { cursor: pointer; font-size: 0.9rem; color: var(--panel-muted); padding: 4px 0; width: max-content; }
+  details.finder summary:hover { color: var(--panel-text); }
+  .finder-body { display: grid; gap: 10px; margin-top: 10px; }
+  .finder-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .finder-form input {
+    min-height: 44px; border-radius: var(--radius-ctl); border: 0; padding: 0 12px;
+    background: var(--petrol-deep); box-shadow: inset 0 0 0 1px var(--petrol-line); color: var(--panel-text);
+  }
+  .finder-form input::placeholder { color: #6f8a92; }
+  .results { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 280px; overflow: auto; }
+  .results li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; background: var(--petrol-deep); }
+  .results .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .results .where { font-size: 0.8rem; color: var(--panel-muted); }
+  .results .btn { min-height: 36px; padding: 0 12px; font-size: 0.88rem; }
+  .linkish { background: none; border: 0; padding: 0; color: var(--panel-muted); text-decoration: underline; cursor: pointer; font-size: 0.86rem; justify-self: start; }
+  .linkish:hover { color: var(--panel-text); }
+
+  /* ---------- queue side ---------- */
+  .side { display: grid; gap: 22px; align-content: start; }
+  .adder { display: grid; gap: 10px; }
+  .adder h1 { margin: 0; font-size: clamp(1.6rem, 3.2vw, 2.1rem); line-height: 1.1; letter-spacing: -0.02em; font-weight: 700; }
+  .add-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+  .add-row input {
+    min-height: 56px; border-radius: 14px; border: 1px solid var(--line); background: #fff; padding: 0 16px;
+    font-size: 1.02rem;
+  }
+  .add-row input:focus { border-color: var(--petrol); }
+  .add-row .btn { min-height: 56px; padding: 0 24px; border-radius: 14px; background: var(--petrol); color: #fff; }
+  .add-row .btn:hover:not(:disabled) { background: #264553; }
+  .hint { margin: 0; font-size: 0.9rem; color: var(--muted); }
+  .hint button { background: none; border: 0; padding: 0; color: var(--ink); text-decoration: underline; cursor: pointer; font-weight: 600; }
+  .name-row { display: grid; grid-template-columns: auto minmax(0, 220px); gap: 10px; align-items: center; }
+  .name-row[hidden], .linkish[hidden], .recent[hidden] { display: none; }
+  .name-row label { font-size: 0.92rem; color: var(--muted); }
+  .name-row input { min-height: 40px; border-radius: 10px; border: 1px solid var(--line); background: #fff; padding: 0 12px; }
+
+  .queue-head { display: flex; align-items: baseline; justify-content: space-between; border-bottom: 2px solid var(--ink); padding-bottom: 8px; }
+  .queue-head h2 { margin: 0; font-size: 1.2rem; }
+  .queue-head span { color: var(--muted); font-size: 0.92rem; font-variant-numeric: tabular-nums; }
+  .queue { list-style: none; margin: 0; padding: 0; }
+  .queue li {
+    display: grid; grid-template-columns: 28px 64px minmax(0, 1fr) auto; gap: 14px; align-items: center;
+    padding: 12px 0; border-bottom: 1px solid var(--line);
+  }
+  .queue .n { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; text-align: right; }
+  .queue .thumb { width: 64px; height: 40px; border-radius: 6px; background: #d3dad5; overflow: hidden; display: grid; place-items: center; }
+  .queue .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .queue .thumb svg { width: 18px; height: 18px; color: #8d9c97; }
+  .queue .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .queue .a { font-size: 0.86rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .queue .acts { display: flex; gap: 6px; }
+  .mini {
+    width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: var(--card);
+    display: grid; place-items: center; cursor: pointer; color: var(--ink);
+  }
+  .mini:hover { background: #fff; border-color: #aab5af; }
+  .mini.del:hover { color: var(--danger); border-color: var(--danger); }
+  .mini svg { width: 18px; height: 18px; }
+  .recent { margin-top: 32px; }
+  .recent .queue-head { border-bottom-width: 1px; border-color: var(--line); }
+  .recent .queue li { opacity: 0.92; }
+  .recent .when { font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tag-skip { color: var(--danger); font-weight: 600; }
+  .mini.again { width: auto; padding: 0 12px; font-weight: 600; font-size: 0.86rem; }
+  .empty { padding: 28px 0; color: var(--muted); }
+  .empty strong { display: block; color: var(--ink); font-size: 1.05rem; margin-bottom: 4px; }
+
+  @media (max-width: 520px) {
+    .queue li { grid-template-columns: 52px minmax(0, 1fr) auto; }
+    .queue .n { display: none; }
+    .queue .thumb { width: 52px; height: 34px; }
+    .ticker span { font-size: 1.45rem; }
+    .add-row .btn { padding: 0 18px; }
+  }
+
+  /* ---------- toast + PIN ---------- */
+  .toast {
+    position: fixed; left: 50%; bottom: 20px; transform: translate(-50%, 20px); opacity: 0;
+    background: var(--ink); color: #fff; padding: 12px 18px; border-radius: 12px; max-width: min(92vw, 480px);
+    transition: opacity 0.2s, transform 0.2s; pointer-events: none; z-index: 20; font-size: 0.95rem;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.err { background: var(--danger); }
+  .pin {
+    position: fixed; inset: 0; background: rgba(20, 39, 48, 0.85); display: none; place-items: center; z-index: 30; padding: 20px;
+  }
+  .pin.show { display: grid; }
+  .pin form { background: var(--card); border-radius: 18px; padding: 24px; width: min(360px, 100%); display: grid; gap: 12px; }
+  .pin h2 { margin: 0; }
+  .pin p { margin: 0; color: var(--muted); }
+  .pin input { min-height: 52px; border-radius: 12px; border: 1px solid var(--line); padding: 0 14px; font-size: 1.3rem; letter-spacing: 0.2em; text-align: center; }
+  .pin .btn { background: var(--petrol); color: #fff; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ticker.scroll span { animation: none; }
+    .ticker span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+    .toast, .btn { transition: none; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#1d3440"/><circle cx="16" cy="16" r="9" fill="none" stroke="#f4b544" stroke-width="2.5"/><circle cx="16" cy="16" r="2.5" fill="#f4b544"/></svg>
+    Upstairs Jukebox
+  </div>
+  <div class="status" id="status" role="status"><span class="lamp"></span><span id="statusText">Connecting</span></div>
+</header>
+
+<main class="layout">
+  <section class="deck" aria-label="Player">
+    <div class="display">
+      <div class="art" id="art"></div>
+      <div class="readout">
+        <div class="ticker" id="ticker"><span id="title">Connecting</span></div>
+        <div class="sub" id="sub"></div>
+        <div class="progress" id="progress" hidden>
+          <span id="posText">0:00</span>
+          <div class="bar"><i id="barFill"></i></div>
+          <span id="durText">0:00</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="transport">
+      <button class="btn btn-panel btn-icon" id="pauseBtn" type="button" aria-label="Pause"></button>
+      <button class="btn btn-panel" id="skipBtn" type="button" disabled></button>
+    </div>
+
+    <div class="fader">
+      <label for="vol">Volume</label>
+      <input type="range" id="vol" min="0" max="100" step="1" value="60">
+      <output id="volOut" for="vol">60</output>
+    </div>
+
+    <div class="radio">
+      <h2>Radio</h2>
+      <p>Plays whenever the queue is empty. Songs people add jump in ahead of it.</p>
+      <div class="radio-row">
+        <div class="select-wrap">
+          <label class="sr-only" for="station">Station</label>
+          <select id="station"></select>
+        </div>
+        <button class="btn btn-amber" id="radioBtn" type="button">Turn on</button>
+      </div>
+      <button class="linkish" id="removeStation" type="button">Remove this station from the list</button>
+      <details class="finder">
+        <summary>Find another station</summary>
+        <div class="finder-body">
+          <form class="finder-form" id="finder">
+            <label class="sr-only" for="finderQ">Station name</label>
+            <input id="finderQ" placeholder="Mix 102.3, Nova, Triple M…" autocomplete="off">
+            <button class="btn btn-panel" type="submit">Search</button>
+          </form>
+          <ul class="results" id="results"></ul>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section class="side">
+    <form class="adder" id="addForm">
+      <h1>What's next?</h1>
+      <div class="name-row" id="nameRow" hidden>
+        <label for="nameIn">Your name</label>
+        <input id="nameIn" maxlength="24" autocomplete="given-name" placeholder="So people know who picked it">
+      </div>
+      <div class="add-row">
+        <label class="sr-only" for="addIn">YouTube link or song name</label>
+        <input id="addIn" placeholder="Paste a YouTube link, or type a song" autocomplete="off" enterkeyhint="send">
+        <button class="btn" type="submit" id="addBtn">Add</button>
+      </div>
+      <p class="hint" id="hint">YouTube and YouTube Music links both work.</p>
+    </form>
+
+    <div>
+      <div class="queue-head"><h2>Up next</h2><span id="qCount"></span></div>
+      <ol class="queue" id="queue"></ol>
+    </div>
+
+    <div class="recent" id="recentWrap" hidden>
+      <div class="queue-head"><h2>Recently played</h2><span>Last 5</span></div>
+      <ol class="queue" id="recent"></ol>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<div class="pin" id="pin">
+  <form id="pinForm">
+    <h2>Room PIN</h2>
+    <p>Ask whoever set up the jukebox for the PIN. You only need it once on this device.</p>
+    <label class="sr-only" for="pinIn">PIN</label>
+    <input id="pinIn" inputmode="numeric" autocomplete="off">
+    <button class="btn" type="submit">Unlock</button>
+  </form>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+  };
+
+  const ICON = {
+    play: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.4-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4.5" height="14" rx="1.2"/><rect x="13.5" y="5" width="4.5" height="14" rx="1.2"/></svg>',
+    skip: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 6.2v11.6a1 1 0 0 0 1.53.85L14 13.2v4.6a1 1 0 0 0 1.53.85l7-5.8a1 1 0 0 0 0-1.7l-7-5.8A1 1 0 0 0 14 6.2v4.6L5.53 5.35A1 1 0 0 0 4 6.2z" transform="translate(-1.5 0)"/></svg>',
+    up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+    x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    note: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 3.5v11.25A3.25 3.25 0 1 1 17 11.8V7.3l-8 1.6v7.85A3.25 3.25 0 1 1 7 13.8V6.2a1 1 0 0 1 .8-.98l10-2a1 1 0 0 1 1.2.98z"/></svg>',
+    radio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="8" width="18" height="12" rx="2.5"/><circle cx="15.5" cy="14" r="3"/><path d="M7 12h3M7 15h3M6 8l11-4" stroke-linecap="round"/></svg>',
+  };
+
+  let clientId = store.get("jb-client");
+  if (!clientId) { clientId = Math.random().toString(36).slice(2) + Date.now().toString(36); store.set("jb-client", clientId); }
+  let pin = store.get("jb-pin") || "";
+  let name = store.get("jb-name") || "";
+
+  let state = null;
+  let stationsSig = "";
+  let volTouchedAt = 0;
+  let pollTimer = null;
+  let progressAnchor = null; // { pos, dur, at }
+
+  // ---------- api ----------
+  async function api(path, opts = {}) {
+    const res = await fetch("/api" + path, {
+      method: opts.method || "GET",
+      headers: { "content-type": "application/json", "x-client": clientId, "x-pin": pin },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    let data = {};
+    try { data = await res.json(); } catch {}
+    if (res.status === 401) { showPin(); throw new Error(data.error || "PIN needed"); }
+    if (!res.ok) throw new Error(data.error || "The jukebox server didn't answer. Try again.");
+    return data;
+  }
+
+  function toast(msg, isErr) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.classList.toggle("err", !!isErr);
+    t.classList.add("show");
+    clearTimeout(t._h);
+    t._h = setTimeout(() => t.classList.remove("show"), 3200);
+  }
+
+  // ---------- polling ----------
+  async function refresh() {
+    try {
+      state = await api("/state");
+      render();
+    } catch (e) {
+      if (!$("pin").classList.contains("show")) setStatus(false, "Can't reach the jukebox");
+    }
+  }
+  function schedule() {
+    clearTimeout(pollTimer);
+    if (document.visibilityState === "visible") pollTimer = setTimeout(async () => { await refresh(); schedule(); }, 3000);
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { refresh(); schedule(); } });
+  async function act(fn) {
+    try { const r = await fn(); await refresh(); return r; }
+    catch (e) { toast(e.message, true); }
+  }
+
+  // ---------- render ----------
+  function setStatus(on, text) {
+    $("status").classList.toggle("on", on);
+    $("statusText").textContent = text;
+  }
+
+  function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+  function fmt(t) {
+    if (!Number.isFinite(t) || t < 0) return "0:00";
+    t = Math.floor(t);
+    const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+    return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0");
+  }
+
+  function setTitle(text) {
+    const tick = $("ticker"), span = $("title");
+    if (span.textContent === text) return;
+    span.textContent = text;
+    tick.classList.remove("scroll");
+    requestAnimationFrame(() => {
+      const over = span.scrollWidth - tick.clientWidth;
+      if (over > 4) {
+        tick.style.setProperty("--tick-dist", -(over + 16) + "px");
+        tick.style.setProperty("--tick-time", Math.max(8, over / 18) + "s");
+        tick.classList.add("scroll");
+      }
+    });
+  }
+
+  function render() {
+    const s = state;
+    const p = s.playing;
+    const online = s.player.online;
+
+    setStatus(online, online ? (s.paused ? "Player paused" : "Player on") : "Player offline");
+
+    // display
+    const art = $("art");
+    const artHtml = p && p.thumb ? `<img src="${esc(p.thumb)}" alt="" onerror="this.remove()">` : (p && p.kind === "radio" ? ICON.radio : ICON.note);
+    if (art.dataset.k !== artHtml) { art.innerHTML = artHtml; art.dataset.k = artHtml; }
+
+    let sub = "";
+    if (!online) {
+      setTitle("Player offline");
+      sub = "Check the Pi has power and is on the guest Wi-Fi.";
+    } else if (p && p.kind === "track") {
+      setTitle(p.title || "Unknown track");
+      const bits = [];
+      if (p.artist) bits.push(esc(p.artist));
+      bits.push(`picked by <strong>${esc(p.added_by || "someone")}</strong>`);
+      sub = s.player.loading ? "Loading…" : bits.join(", ");
+    } else if (p && p.kind === "radio") {
+      setTitle(p.title);
+      sub = s.player.loading ? "Tuning in…" : "Live radio";
+    } else {
+      setTitle("Nothing playing");
+      sub = "Add a song, or turn the radio on.";
+    }
+    $("sub").innerHTML = sub;
+
+    const showBar = online && p && p.kind === "track" && Number.isFinite(s.player.dur) && s.player.dur > 0;
+    $("progress").hidden = !showBar;
+    progressAnchor = showBar ? { pos: s.player.pos || 0, dur: s.player.dur, at: performance.now() } : null;
+    paintProgress();
+
+    // transport
+    const pb = $("pauseBtn");
+    pb.innerHTML = s.paused ? ICON.play : ICON.pause;
+    pb.setAttribute("aria-label", s.paused ? "Play" : "Pause");
+    pb.disabled = !p;
+
+    const sb = $("skipBtn");
+    sb.classList.remove("voted");
+    if (p && p.kind === "track") {
+      sb.disabled = false;
+      const mine = p.added_client === clientId;
+      const voted = (p.voters || []).includes(clientId);
+      if (mine || s.skipNeeded <= 1) {
+        sb.innerHTML = ICON.skip + "<span>Skip</span>";
+      } else if (voted) {
+        sb.classList.add("voted");
+        sb.disabled = true;
+        sb.innerHTML = `${ICON.skip}<span>You voted</span><span class="skip-count">${p.votes} of ${s.skipNeeded}</span>`;
+      } else {
+        sb.innerHTML = `${ICON.skip}<span>Vote to skip</span><span class="skip-count">${p.votes} of ${s.skipNeeded}</span>`;
+      }
+    } else {
+      sb.disabled = true;
+      sb.innerHTML = ICON.skip + "<span>Skip</span>";
+    }
+
+    // volume
+    if (Date.now() - volTouchedAt > 2500) setVolUi(s.volume);
+
+    // radio
+    const sig = JSON.stringify(s.stations.map((x) => [x.id, x.name]));
+    const sel = $("station");
+    if (sig !== stationsSig) {
+      const keep = sel.value;
+      sel.innerHTML = s.stations.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")
+        || '<option value="">No stations yet</option>';
+      stationsSig = sig;
+      if (keep && s.stations.some((x) => x.id === keep)) sel.value = keep;
+    }
+    if (s.radio && document.activeElement !== sel) sel.value = s.radio;
+    const rb = $("radioBtn");
+    const radioOnSelected = s.radio && s.radio === sel.value;
+    rb.textContent = s.radio ? (radioOnSelected ? "Turn off" : "Switch") : "Turn on";
+    rb.disabled = !s.stations.length;
+    $("removeStation").hidden = !s.stations.length;
+
+    renderRecent(s.history || []);
+
+    // queue
+    $("qCount").textContent = s.queue.length ? `${s.queue.length} ${s.queue.length === 1 ? "song" : "songs"}` : "";
+    const q = $("queue");
+    if (!s.queue.length) {
+      q.innerHTML = `<li class="empty" style="display:block"><strong>The queue is empty.</strong>${s.radio ? "The radio will keep playing until someone adds a song." : "Paste a YouTube link above, or type a song name and the top result will play."}</li>`;
+    } else {
+      q.innerHTML = s.queue.map((it, i) => `
+        <li>
+          <span class="n">${i + 1}</span>
+          <span class="thumb">${it.thumb ? `<img src="${esc(it.thumb)}" alt="" loading="lazy" onerror="this.remove()">` : ICON.note}</span>
+          <span style="min-width:0">
+            <div class="t">${esc(it.title)}</div>
+            <div class="a">${it.artist ? esc(it.artist) + ", " : ""}picked by ${esc(it.added_by || "someone")}</div>
+          </span>
+          <span class="acts">
+            ${i > 0 ? `<button class="mini" data-next="${esc(it.id)}" type="button" aria-label="Play ${esc(it.title)} next" title="Play next">${ICON.up}</button>` : ""}
+            <button class="mini del" data-del="${esc(it.id)}" type="button" aria-label="Remove ${esc(it.title)}" title="Remove">${ICON.x}</button>
+          </span>
+        </li>`).join("");
+    }
+  }
+
+  function ago(t) {
+    const m = Math.round((Date.now() - t) / 60000);
+    if (m < 1) return "just now";
+    if (m < 60) return m + " min ago";
+    const h = Math.floor(m / 60);
+    return h + (h === 1 ? " hr ago" : " hrs ago");
+  }
+
+  function renderRecent(list) {
+    $("recentWrap").hidden = !list.length;
+    $("recent").innerHTML = list.map((it) => `
+      <li>
+        <span class="n"></span>
+        <span class="thumb">${it.thumb ? `<img src="${esc(it.thumb)}" alt="" loading="lazy" onerror="this.remove()">` : ICON.note}</span>
+        <span style="min-width:0">
+          <div class="t">${esc(it.title)}</div>
+          <div class="a">${it.skipped ? '<span class="tag-skip">Skipped</span>, ' : ""}picked by ${esc(it.added_by || "someone")}, <span class="when">${ago(it.at)}</span></div>
+        </span>
+        <span class="acts">
+          <button class="mini again" data-again="${esc(it.hid)}" type="button" aria-label="Queue ${esc(it.title)} again">Play again</button>
+        </span>
+      </li>`).join("");
+  }
+
+  function paintProgress() {
+    const a = progressAnchor;
+    if (!a) return;
+    const elapsed = state && !state.paused ? (performance.now() - a.at) / 1000 : 0;
+    const pos = Math.min(a.dur, a.pos + elapsed);
+    $("posText").textContent = fmt(pos);
+    $("durText").textContent = fmt(a.dur);
+    $("barFill").style.width = (100 * pos / a.dur).toFixed(2) + "%";
+  }
+  setInterval(paintProgress, 500);
+
+  // ---------- volume ----------
+  function setVolUi(v) {
+    $("vol").value = v;
+    $("volOut").textContent = v;
+    $("vol").style.setProperty("--val", v + "%");
+  }
+  let volSendTimer = null;
+  function sendVol(v) {
+    clearTimeout(volSendTimer);
+    volSendTimer = setTimeout(() => api("/volume", { method: "POST", body: { volume: v } }).catch((e) => toast(e.message, true)), 200);
+  }
+  $("vol").addEventListener("input", (e) => {
+    volTouchedAt = Date.now();
+    const v = Number(e.target.value);
+    setVolUi(v);
+    sendVol(v);
+  });
+
+  // ---------- controls ----------
+  $("pauseBtn").addEventListener("click", () => act(() => api("/pause", { method: "POST", body: { paused: !state.paused } })));
+
+  $("skipBtn").addEventListener("click", () => act(async () => {
+    const r = await api("/skip", { method: "POST" });
+    toast(r.skipped ? "Skipped." : `Vote counted. ${r.votes} of ${r.needed} needed to skip.`);
+  }));
+
+  $("queue").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.next) act(() => api(`/queue/${b.dataset.next}/next`, { method: "POST" }));
+    if (b.dataset.del) act(() => api(`/queue/${b.dataset.del}`, { method: "DELETE" }));
+  });
+
+  $("recent").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-again]");
+    if (!b) return;
+    if (!name) { toast("Add your name first, so people know who picked it.", true); $("nameIn").focus(); return; }
+    act(async () => {
+      const r = await api(`/history/${b.dataset.again}/again`, { method: "POST", body: { name } });
+      toast(`Added "${r.title}" back to the queue.`);
+    });
+  });
+
+  // ---------- add ----------
+  function updateNameUi() {
+    $("nameRow").hidden = !!name;
+    $("hint").innerHTML = name
+      ? `Adding as <strong>${esc(name)}</strong>. <button type="button" id="changeName">Change</button>`
+      : "YouTube and YouTube Music links both work.";
+    const c = $("changeName");
+    if (c) c.addEventListener("click", () => { name = ""; $("nameIn").value = ""; updateNameUi(); $("nameIn").focus(); });
+  }
+  $("addForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = $("addIn").value.trim();
+    if (!name) {
+      const n = $("nameIn").value.trim();
+      if (!n) { toast("Add your name first, so people know who picked it.", true); $("nameIn").focus(); return; }
+      name = n; store.set("jb-name", n); updateNameUi();
+    }
+    if (!input) { $("addIn").focus(); return; }
+    $("addBtn").disabled = true;
+    const r = await act(() => api("/add", { method: "POST", body: { input, name } }));
+    $("addBtn").disabled = false;
+    if (r) { $("addIn").value = ""; toast(`Added "${r.title}".`); }
+  });
+
+  // ---------- radio ----------
+  $("radioBtn").addEventListener("click", () => {
+    const id = $("station").value;
+    const turnOff = state.radio && state.radio === id;
+    act(() => api("/radio", { method: "POST", body: { id: turnOff ? null : id } }));
+  });
+  $("station").addEventListener("change", () => render());
+  $("removeStation").addEventListener("click", () => {
+    const sel = $("station");
+    const st = state.stations.find((x) => x.id === sel.value);
+    if (!st) return;
+    act(async () => { await api(`/stations/${st.id}`, { method: "DELETE" }); toast(`Removed ${st.name}.`); });
+  });
+
+  let found = [];
+  $("finder").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = $("finderQ").value.trim();
+    const list = $("results");
+    if (q.length < 2) return;
+    list.innerHTML = '<li><span class="where">Searching…</span></li>';
+    try {
+      const r = await api("/stations/search?q=" + encodeURIComponent(q));
+      found = r.results;
+      list.innerHTML = found.length
+        ? found.map((x, i) => `<li><span style="min-width:0"><div class="nm">${esc(x.name)}</div><div class="where">${esc(x.where || "")}${x.bitrate ? ", " + x.bitrate + " kbps" : ""}</div></span><button class="btn btn-amber" type="button" data-i="${i}">Add</button></li>`).join("")
+        : '<li><span class="where">No stations found. Try a shorter name, like "Nova".</span></li>';
+    } catch (err) {
+      list.innerHTML = `<li><span class="where">${esc(err.message)}</span></li>`;
+    }
+  });
+  $("results").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-i]");
+    if (!b) return;
+    const x = found[Number(b.dataset.i)];
+    act(async () => {
+      const r = await api("/stations", { method: "POST", body: x });
+      toast(`Added ${x.name} to the station list.`);
+      b.disabled = true; b.textContent = "Added";
+      await refresh();
+      $("station").value = r.id; render();
+    });
+  });
+
+  // ---------- PIN ----------
+  function showPin() { $("pin").classList.add("show"); setTimeout(() => $("pinIn").focus(), 50); }
+  $("pinForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    pin = $("pinIn").value.trim();
+    store.set("jb-pin", pin);
+    $("pin").classList.remove("show");
+    await refresh();
+  });
+
+  updateNameUi();
+  refresh().then(schedule);
+})();
+</script>
+</body>
+</html>

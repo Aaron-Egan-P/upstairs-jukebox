@@ -1,0 +1,437 @@
+// Upstairs Jukebox — Cloudflare Worker + D1
+// Shared queue that the procurement team edits from the web page,
+// and that the Raspberry Pi polls to know what to play.
+
+const SEED_STATIONS = [
+  ["triple j", "http://abc.streamguys1.com/live/triplejnsw/icecast.audio"],
+  ["Double J", "http://abc.streamguys1.com/live/doublejnsw/icecast.audio"],
+  ["triple j Unearthed", "http://abc.streamguys1.com/live/triplejunearthed/icecast.audio"],
+  ["ABC Jazz", "http://abc.streamguys1.com/live/abcjazz/icecast.audio"],
+  ["ABC Country", "http://abc.streamguys1.com/live/abccountry/icecast.audio"],
+  ["ABC Classic", "http://abc.streamguys1.com/live/classicfmnsw/icecast.audio"],
+];
+
+const PLAYER_ONLINE_MS = 15000;
+let schemaReady = false;
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith("/api/")) {
+      return new Response("Not found", { status: 404 });
+    }
+    try {
+      await ensureSchema(env.DB);
+      return await route(request, env, url);
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      console.error(err);
+      return json({ error: "Something went wrong on the server. Try again." }, 500);
+    }
+  },
+};
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
+  });
+}
+
+async function body(request) {
+  try {
+    return await request.json();
+  } catch {
+    return {};
+  }
+}
+
+const uid = () => crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+
+// ---------- schema ----------
+
+async function ensureSchema(db) {
+  if (schemaReady) return;
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS queue (
+      id TEXT PRIMARY KEY, src TEXT NOT NULL, title TEXT, artist TEXT, thumb TEXT,
+      needs_title INTEGER DEFAULT 0, added_by TEXT, added_client TEXT,
+      added_at INTEGER, pos REAL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS stations (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, favicon TEXT, pos REAL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT)`),
+  ]);
+  const { n } = await db.prepare("SELECT COUNT(*) AS n FROM stations").first();
+  const seeded = await getState(db, "seeded");
+  if (n === 0 && !seeded) {
+    await db.batch([
+      ...SEED_STATIONS.map(([name, u], i) =>
+        db.prepare("INSERT INTO stations (id, name, url, favicon, pos) VALUES (?, ?, ?, NULL, ?)")
+          .bind(uid(), name, u, i)
+      ),
+      setStateStmt(db, "seeded", "1"),
+    ]);
+  }
+  schemaReady = true;
+}
+
+async function getState(db, k) {
+  const row = await db.prepare("SELECT v FROM state WHERE k = ?").bind(k).first();
+  return row ? row.v : null;
+}
+
+function setStateStmt(db, k, v) {
+  return db.prepare("INSERT INTO state (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
+    .bind(k, v == null ? null : String(v));
+}
+
+async function allState(db) {
+  const { results } = await db.prepare("SELECT k, v FROM state").all();
+  const s = Object.fromEntries(results.map((r) => [r.k, r.v]));
+  return {
+    now: s.now ? JSON.parse(s.now) : null,
+    radio: s.radio || null,
+    volume: s.volume != null ? Number(s.volume) : 60,
+    paused: s.paused === "1",
+    player: s.player ? JSON.parse(s.player) : null,
+    history: s.history ? JSON.parse(s.history) : [],
+  };
+}
+
+const HISTORY_LEN = 5;
+
+// Record a finished/skipped track in "recently played" (newest first, last 5).
+function historyStmt(db, history, track, skipped) {
+  const entry = {
+    hid: uid(), src: track.src, title: track.title, artist: track.artist || "",
+    thumb: track.thumb || null, added_by: track.added_by || "", skipped: !!skipped, at: Date.now(),
+  };
+  return setStateStmt(db, "history", JSON.stringify([entry, ...history].slice(0, HISTORY_LEN)));
+}
+
+// ---------- auth ----------
+
+function checkRoomPin(request, env) {
+  if (!env.ROOM_PIN) return;
+  if ((request.headers.get("x-pin") || "") !== String(env.ROOM_PIN)) {
+    throw new HttpError(401, "Enter the room PIN to use the jukebox.");
+  }
+}
+
+function checkPlayer(request, env) {
+  const auth = request.headers.get("authorization") || "";
+  if (!env.PLAYER_TOKEN || auth !== `Bearer ${env.PLAYER_TOKEN}`) {
+    throw new HttpError(401, "Player token missing or wrong.");
+  }
+}
+
+// ---------- routing ----------
+
+async function route(request, env, url) {
+  const db = env.DB;
+  const path = url.pathname;
+  const method = request.method;
+
+  if (path === "/api/player/poll" && method === "POST") {
+    checkPlayer(request, env);
+    return json(await playerPoll(db, await body(request)));
+  }
+
+  checkRoomPin(request, env);
+  const client = (request.headers.get("x-client") || "").slice(0, 40);
+  const skipNeeded = Math.max(1, Number(env.SKIP_VOTES || 2));
+
+  if (path === "/api/state" && method === "GET") {
+    return json(await publicState(db, skipNeeded));
+  }
+
+  if (path === "/api/add" && method === "POST") {
+    const b = await body(request);
+    const item = await resolveInput(String(b.input || ""));
+    const name = String(b.name || "Someone").trim().slice(0, 24) || "Someone";
+    const { maxpos } = await db.prepare("SELECT MAX(pos) AS maxpos FROM queue").first();
+    await db.prepare(`INSERT INTO queue (id, src, title, artist, thumb, needs_title, added_by, added_client, added_at, pos)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(uid(), item.src, item.title, item.artist, item.thumb, item.needsTitle ? 1 : 0,
+        name, client, Date.now(), (maxpos ?? 0) + 1)
+      .run();
+    return json({ ok: true, title: item.title });
+  }
+
+  let m;
+  if ((m = path.match(/^\/api\/queue\/([\w-]+)\/next$/)) && method === "POST") {
+    const { minpos } = await db.prepare("SELECT MIN(pos) AS minpos FROM queue").first();
+    await db.prepare("UPDATE queue SET pos = ? WHERE id = ?").bind((minpos ?? 0) - 1, m[1]).run();
+    return json({ ok: true });
+  }
+
+  if ((m = path.match(/^\/api\/queue\/([\w-]+)$/)) && method === "DELETE") {
+    await db.prepare("DELETE FROM queue WHERE id = ?").bind(m[1]).run();
+    return json({ ok: true });
+  }
+
+  if (path === "/api/skip" && method === "POST") {
+    const s = await allState(db);
+    if (!s.now) throw new HttpError(409, "Nothing from the queue is playing.");
+    const votes = new Set(s.now.votes || []);
+    votes.add(client || uid());
+    const ownTrack = client && s.now.added_client === client;
+    if (ownTrack || votes.size >= skipNeeded) {
+      await db.batch([setStateStmt(db, "now", null), historyStmt(db, s.history, s.now, true)]);
+      return json({ skipped: true });
+    }
+    s.now.votes = [...votes];
+    await setStateStmt(db, "now", JSON.stringify(s.now)).run();
+    return json({ skipped: false, votes: votes.size, needed: skipNeeded });
+  }
+
+  if ((m = path.match(/^\/api\/history\/([\w-]+)\/again$/)) && method === "POST") {
+    const s = await allState(db);
+    const h = s.history.find((x) => x.hid === m[1]);
+    if (!h) throw new HttpError(404, "That song isn't in recently played any more.");
+    const b = await body(request);
+    const name = String(b.name || "Someone").trim().slice(0, 24) || "Someone";
+    const { maxpos } = await db.prepare("SELECT MAX(pos) AS maxpos FROM queue").first();
+    await db.prepare(`INSERT INTO queue (id, src, title, artist, thumb, needs_title, added_by, added_client, added_at, pos)
+      VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`)
+      .bind(uid(), h.src, h.title, h.artist, h.thumb, name, client, Date.now(), (maxpos ?? 0) + 1)
+      .run();
+    return json({ ok: true, title: h.title });
+  }
+
+  if (path === "/api/pause" && method === "POST") {
+    const b = await body(request);
+    await setStateStmt(db, "paused", b.paused ? "1" : "0").run();
+    return json({ ok: true });
+  }
+
+  if (path === "/api/volume" && method === "POST") {
+    const b = await body(request);
+    const v = Math.max(0, Math.min(100, Math.round(Number(b.volume))));
+    if (Number.isNaN(v)) throw new HttpError(400, "Volume must be a number from 0 to 100.");
+    await setStateStmt(db, "volume", v).run();
+    return json({ ok: true, volume: v });
+  }
+
+  if (path === "/api/radio" && method === "POST") {
+    const b = await body(request);
+    if (b.id) {
+      const st = await db.prepare("SELECT id FROM stations WHERE id = ?").bind(b.id).first();
+      if (!st) throw new HttpError(404, "That station isn't in the list any more.");
+    }
+    await setStateStmt(db, "radio", b.id || null).run();
+    return json({ ok: true });
+  }
+
+  if (path === "/api/stations" && method === "POST") {
+    const b = await body(request);
+    const name = String(b.name || "").trim().slice(0, 60);
+    const u = String(b.url || "").trim();
+    if (!name || !/^https?:\/\//i.test(u)) throw new HttpError(400, "A station needs a name and a stream link.");
+    const { maxpos } = await db.prepare("SELECT MAX(pos) AS maxpos FROM stations").first();
+    const id = uid();
+    await db.prepare("INSERT INTO stations (id, name, url, favicon, pos) VALUES (?, ?, ?, ?, ?)")
+      .bind(id, name, u, b.favicon || null, (maxpos ?? 0) + 1).run();
+    return json({ ok: true, id });
+  }
+
+  if ((m = path.match(/^\/api\/stations\/([\w-]+)$/)) && method === "DELETE") {
+    const radio = await getState(db, "radio");
+    const stmts = [db.prepare("DELETE FROM stations WHERE id = ?").bind(m[1])];
+    if (radio === m[1]) stmts.push(setStateStmt(db, "radio", null));
+    await db.batch(stmts);
+    return json({ ok: true });
+  }
+
+  if (path === "/api/stations/search" && method === "GET") {
+    return json(await searchStations(url.searchParams.get("q") || ""));
+  }
+
+  throw new HttpError(404, "Unknown API route.");
+}
+
+// ---------- state for the page ----------
+
+async function publicState(db, skipNeeded) {
+  const s = await allState(db);
+  const [{ results: queue }, { results: stations }] = await Promise.all([
+    db.prepare("SELECT id, title, artist, thumb, added_by, added_client FROM queue ORDER BY pos, added_at").all(),
+    db.prepare("SELECT id, name, url, favicon FROM stations ORDER BY pos").all(),
+  ]);
+  const p = s.player;
+  const online = !!p && Date.now() - p.seen < PLAYER_ONLINE_MS;
+  const radioStation = s.radio ? stations.find((x) => x.id === s.radio) || null : null;
+  let playing = null;
+  if (s.now) {
+    playing = {
+      kind: "track", id: s.now.id, title: s.now.title, artist: s.now.artist, thumb: s.now.thumb,
+      added_by: s.now.added_by, added_client: s.now.added_client,
+      votes: (s.now.votes || []).length, voters: s.now.votes || [],
+    };
+  } else if (radioStation) {
+    playing = { kind: "radio", id: radioStation.id, title: radioStation.name, thumb: radioStation.favicon };
+  }
+  const reportedKey = p ? p.key : "";
+  const expectedKey = playing ? (playing.kind === "track" ? "t:" : "r:") + playing.id : "";
+  return {
+    playing,
+    queue,
+    stations,
+    radio: s.radio,
+    history: s.history.map(({ src, ...rest }) => rest),
+    volume: s.volume,
+    paused: s.paused,
+    skipNeeded,
+    player: {
+      online,
+      pos: online && reportedKey === expectedKey ? p.pos : null,
+      dur: online && reportedKey === expectedKey ? p.dur : null,
+      loading: online && reportedKey !== expectedKey,
+    },
+    serverTime: Date.now(),
+  };
+}
+
+// ---------- the Pi's poll ----------
+
+async function playerPoll(db, b) {
+  const s = await allState(db);
+  const key = String(b.key || "");
+  const stmts = [];
+  let now = s.now ? structuredClone(s.now) : null;
+
+  if (now && key === "t:" + now.id) {
+    if (b.finished) {
+      stmts.push(historyStmt(db, s.history, now, false));
+      now = null;
+    } else if (now.needs_title && (b.title || b.ytid)) {
+      if (b.title) now.title = String(b.title).slice(0, 200);
+      if (b.artist) now.artist = cleanArtist(String(b.artist));
+      if (b.ytid) now.thumb = `https://i.ytimg.com/vi/${b.ytid}/mqdefault.jpg`;
+      now.needs_title = false;
+    }
+  }
+
+  if (!now) {
+    const next = await db.prepare("SELECT * FROM queue ORDER BY pos, added_at LIMIT 1").first();
+    if (next) {
+      now = { ...next, needs_title: !!next.needs_title, votes: [], started_at: Date.now() };
+      stmts.push(db.prepare("DELETE FROM queue WHERE id = ?").bind(next.id));
+    }
+  }
+
+  if (JSON.stringify(now) !== JSON.stringify(s.now)) {
+    stmts.push(setStateStmt(db, "now", now ? JSON.stringify(now) : null));
+  }
+
+  stmts.push(setStateStmt(db, "player", JSON.stringify({
+    seen: Date.now(),
+    key,
+    pos: Number.isFinite(b.pos) ? b.pos : null,
+    dur: Number.isFinite(b.dur) ? b.dur : null,
+  })));
+
+  let want = { key: "", src: null, kind: null };
+  if (now) {
+    want = { key: "t:" + now.id, src: now.src, kind: "track" };
+  } else if (s.radio) {
+    const st = await db.prepare("SELECT id, url FROM stations WHERE id = ?").bind(s.radio).first();
+    if (st) want = { key: "r:" + st.id, src: st.url, kind: "radio" };
+  }
+
+  await db.batch(stmts);
+  return { ...want, volume: s.volume, paused: s.paused };
+}
+
+// ---------- turning what people paste into something playable ----------
+
+function youtubeId(u) {
+  const host = u.hostname.replace(/^www\./, "");
+  if (host === "youtu.be") return u.pathname.slice(1).split("/")[0] || null;
+  if (/(^|\.)youtube\.com$/.test(host) || host === "youtube-nocookie.com") {
+    if (u.searchParams.get("v")) return u.searchParams.get("v");
+    const m = u.pathname.match(/^\/(shorts|live|embed|v)\/([\w-]{6,})/);
+    if (m) return m[2];
+  }
+  return null;
+}
+
+function cleanArtist(a) {
+  return a.replace(/\s*-\s*Topic$/i, "").replace(/VEVO$/i, "").trim().slice(0, 120);
+}
+
+async function resolveInput(raw) {
+  const input = raw.trim();
+  if (!input) throw new HttpError(400, "Paste a YouTube link or type a song name.");
+  if (input.length > 500) throw new HttpError(400, "That's too long. Paste just the link.");
+
+  if (/^https?:\/\//i.test(input)) {
+    let u;
+    try {
+      u = new URL(input);
+    } catch {
+      throw new HttpError(400, "That link doesn't look right. Copy it again from YouTube.");
+    }
+    const id = youtubeId(u);
+    if (!id && u.searchParams.get("list") && /youtube\.com$/.test(u.hostname)) {
+      throw new HttpError(400, "That's a playlist link. Open one song and copy its link instead.");
+    }
+    if (id) {
+      const watch = `https://www.youtube.com/watch?v=${id}`;
+      const item = { src: watch, title: "YouTube video", artist: "", thumb: `https://i.ytimg.com/vi/${id}/mqdefault.jpg`, needsTitle: true };
+      try {
+        const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watch)}`);
+        if (r.ok) {
+          const o = await r.json();
+          item.title = o.title || item.title;
+          item.artist = cleanArtist(o.author_name || "");
+          item.needsTitle = false;
+        } else if (r.status === 404 || r.status === 400) {
+          throw new HttpError(400, "YouTube says that video doesn't exist. Check the link.");
+        }
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+      }
+      return item;
+    }
+    // Any other link: let yt-dlp on the Pi deal with it.
+    return { src: u.toString(), title: u.hostname.replace(/^www\./, "") + u.pathname, artist: "", thumb: null, needsTitle: true };
+  }
+
+  // Plain text: play the top YouTube result.
+  return { src: `ytsearch1:${input}`, title: input, artist: "Top YouTube result", thumb: null, needsTitle: true };
+}
+
+// ---------- station finder (radio-browser.info) ----------
+
+async function searchStations(q) {
+  q = q.trim();
+  if (q.length < 2) return { results: [] };
+  const base = "https://de1.api.radio-browser.info/json/stations/search";
+  const run = async (extra) => {
+    const params = new URLSearchParams({ name: q, hidebroken: "true", order: "clickcount", reverse: "true", limit: "12", ...extra });
+    const r = await fetch(`${base}?${params}`, { headers: { "user-agent": "upstairs-jukebox/1.0" } });
+    if (!r.ok) throw new HttpError(502, "The station directory isn't answering. Try again in a minute.");
+    return r.json();
+  };
+  let rows = await run({ countrycode: "AU" });
+  if (rows.length === 0) rows = await run({});
+  return {
+    results: rows
+      .filter((r) => r.url_resolved)
+      .map((r) => ({
+        name: r.name.trim(),
+        url: r.url_resolved,
+        favicon: r.favicon && r.favicon.startsWith("https://") ? r.favicon : null,
+        where: [r.state, r.country].filter(Boolean).join(", "),
+        bitrate: r.bitrate || null,
+      })),
+  };
+}

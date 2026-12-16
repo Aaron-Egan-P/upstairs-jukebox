@@ -1,0 +1,18 @@
+[Unit]
+Description=Upstairs Jukebox player
+Wants=network-online.target
+After=network-online.target sound.target
+
+[Service]
+User=__USER__
+EnvironmentFile=/etc/jukebox.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# Keep yt-dlp current; ignore failures so a flaky network doesn't stop the player.
+ExecStartPre=-/opt/jukebox/venv/bin/pip install -q -U "yt-dlp[default]"
+ExecStart=/usr/bin/python3 -u /opt/jukebox/jukebox_player.py
+TimeoutStartSec=180
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
