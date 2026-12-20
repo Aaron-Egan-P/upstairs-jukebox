@@ -496,52 +496,81 @@ async function fetchPlaylist(listId) {
   if (/^(UL|LL|WL)/.test(listId) || listId === "LM") {
     throw new HttpError(400, "That's one of your private lists (Liked videos, Watch later), which can't be read. Copy the songs into a public or unlisted playlist first.");
   }
-  if (listId.startsWith("RD")) return fetchMix(listId);
-  // 1) The playlist page itself (up to ~100 songs).
-  try {
-    const r = await fetch(`https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}&hl=en`, { headers: YT_HEADERS });
-    if (r.ok) {
-      const parsed = parsePlaylistPage(await r.text());
-      if (parsed.items.length) return parsed;
-    }
-  } catch {}
-  // 2) Fallback: YouTube's official feed (only the first 15 songs).
-  try {
-    const r = await fetch(`https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(listId)}`, { headers: YT_HEADERS });
-    if (r.ok) {
-      const parsed = parsePlaylistFeed(await r.text());
-      if (parsed.items.length) return { ...parsed, partial: true };
-    }
-  } catch {}
-  throw new HttpError(404, "Couldn't read that playlist. Check it's Public or Unlisted, not Private.");
-}
+  const isMix = listId.startsWith("RD");
+  const seed = isMix && /^RD[\w-]{11}$/.test(listId) ? listId.slice(2) : null;
+  const tried = [];
 
-// YouTube Mixes (list=RD...) are generated on the fly and have no playlist page.
-// The watch page for the mix's first song carries the mix (usually 25-50 songs).
-async function fetchMix(listId) {
-  const seed = /^RD[\w-]{11}$/.test(listId) ? listId.slice(2) : null;
-  const url = `https://www.youtube.com/watch?${seed ? `v=${seed}&` : ""}list=${encodeURIComponent(listId)}&hl=en`;
+  // 1) YouTube's own JSON API (what youtube.com itself calls). Most reliable.
   try {
+    const data = isMix
+      ? await innertube("next", { playlistId: listId, ...(seed ? { videoId: seed } : {}) })
+      : await innertube("browse", { browseId: "VL" + listId });
+    const parsed = isMix ? walkMix(data) : walkPlaylist(data);
+    if (parsed.items.length) return parsed;
+    tried.push("api: no songs");
+  } catch (e) { tried.push("api: " + e.message); }
+
+  // 2) The web page, reading the data embedded in it.
+  try {
+    const url = isMix
+      ? `https://www.youtube.com/watch?${seed ? `v=${seed}&` : ""}list=${encodeURIComponent(listId)}&hl=en`
+      : `https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}&hl=en`;
     const r = await fetch(url, { headers: YT_HEADERS });
     if (r.ok) {
-      const parsed = parseMixPage(await r.text());
-      if (parsed.items.length) return { ...parsed, mix: true };
-    }
-  } catch {}
-  throw new HttpError(404, "Couldn't read that mix. Try again, or use a normal playlist link.");
+      const data = initialData(await r.text());
+      const parsed = data ? (isMix ? walkMix(data) : walkPlaylist(data)) : { items: [] };
+      if (parsed.items.length) return parsed;
+      tried.push(data ? "page: no songs" : "page: no data");
+    } else tried.push("page: HTTP " + r.status);
+  } catch (e) { tried.push("page: " + e.message); }
+
+  // 3) Playlists only: the official feed (first 15 songs).
+  if (!isMix) {
+    try {
+      const r = await fetch(`https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(listId)}`, { headers: YT_HEADERS });
+      if (r.ok) {
+        const parsed = parsePlaylistFeed(await r.text());
+        if (parsed.items.length) return { ...parsed, partial: true };
+        tried.push("feed: no songs");
+      } else tried.push("feed: HTTP " + r.status);
+    } catch (e) { tried.push("feed: " + e.message); }
+  }
+
+  console.log("playlist read failed", listId, tried.join(" | "));
+  throw new HttpError(404, (isMix
+    ? "Couldn't read that mix."
+    : "Couldn't read that playlist. Check it's Public or Unlisted, not Private.") + ` (${tried.join("; ")})`);
+}
+
+async function innertube(endpoint, payload) {
+  const r = await fetch(`https://www.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`, {
+    method: "POST",
+    headers: {
+      ...YT_HEADERS,
+      "content-type": "application/json",
+      origin: "https://www.youtube.com",
+      "x-youtube-client-name": "1",
+      "x-youtube-client-version": "2.20251201.01.00",
+    },
+    body: JSON.stringify({
+      context: { client: { clientName: "WEB", clientVersion: "2.20251201.01.00", hl: "en", gl: "AU" } },
+      ...payload,
+    }),
+  });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
 }
 
 function initialData(html) {
-  const m = html.match(/(?:var\s+)?ytInitialData\s*=\s*(\{.+?\});\s*<\/script>/s);
+  const m = html.match(/ytInitialData"?\]?\s*=\s*(\{.+?\});\s*(?:var |window|<\/script>)/s);
   if (!m) return null;
   try { return JSON.parse(m[1]); } catch { return null; }
 }
 
-const ytText = (t) => (t && (t.simpleText || (t.runs || []).map((r) => r.text).join(""))) || "";
+const ytText = (t) => (t && (t.simpleText || t.content || (t.runs || []).map((r) => r.text).join(""))) || "";
 
-function parseMixPage(html) {
-  const data = initialData(html);
-  if (!data) return { title: "", items: [] };
+// Mix: songs are playlistPanelVideoRenderer entries.
+function walkMix(data) {
   const items = [];
   const seen = new Set();
   let title = "";
@@ -559,12 +588,8 @@ function parseMixPage(html) {
   return { title, items };
 }
 
-function parsePlaylistPage(html) {
-  const m = html.match(/(?:var\s+)?ytInitialData\s*=\s*(\{.+?\});\s*<\/script>/s);
-  if (!m) return { title: "", items: [] };
-  let data;
-  try { data = JSON.parse(m[1]); } catch { return { title: "", items: [] }; }
-  const text = (t) => (t && (t.simpleText || (t.runs || []).map((r) => r.text).join(""))) || "";
+// Normal playlist: songs are playlistVideoRenderer entries.
+function walkPlaylist(data) {
   const items = [];
   const seen = new Set();
   let title = "";
@@ -574,10 +599,11 @@ function parsePlaylistPage(html) {
     const v = o.playlistVideoRenderer;
     if (v && v.videoId && !seen.has(v.videoId) && v.isPlayable !== false) {
       seen.add(v.videoId);
-      items.push({ id: v.videoId, title: text(v.title) || "YouTube video", artist: cleanArtist(text(v.shortBylineText)) });
+      items.push({ id: v.videoId, title: ytText(v.title) || "YouTube video", artist: cleanArtist(ytText(v.shortBylineText)) });
     }
     if (!title && o.playlistMetadataRenderer) title = o.playlistMetadataRenderer.title || "";
-    if (!title && o.playlistHeaderRenderer) title = text(o.playlistHeaderRenderer.title);
+    if (!title && o.playlistHeaderRenderer) title = ytText(o.playlistHeaderRenderer.title);
+    if (!title && o.pageHeaderViewModel && o.pageHeaderViewModel.title) title = ytText(o.pageHeaderViewModel.title.dynamicTextViewModel?.text);
     for (const k in o) walk(o[k]);
   })(data);
   return { title, items };
