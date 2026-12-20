@@ -493,9 +493,10 @@ const YT_HEADERS = {
 };
 
 async function fetchPlaylist(listId) {
-  if (/^(RD|UL|LL|WL)/.test(listId)) {
-    throw new HttpError(400, "That's a YouTube mix or a private list, which can't be read. Use a normal playlist link (Share, then Copy link).");
+  if (/^(UL|LL|WL)/.test(listId) || listId === "LM") {
+    throw new HttpError(400, "That's one of your private lists (Liked videos, Watch later), which can't be read. Copy the songs into a public or unlisted playlist first.");
   }
+  if (listId.startsWith("RD")) return fetchMix(listId);
   // 1) The playlist page itself (up to ~100 songs).
   try {
     const r = await fetch(`https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}&hl=en`, { headers: YT_HEADERS });
@@ -513,6 +514,49 @@ async function fetchPlaylist(listId) {
     }
   } catch {}
   throw new HttpError(404, "Couldn't read that playlist. Check it's Public or Unlisted, not Private.");
+}
+
+// YouTube Mixes (list=RD...) are generated on the fly and have no playlist page.
+// The watch page for the mix's first song carries the mix (usually 25-50 songs).
+async function fetchMix(listId) {
+  const seed = /^RD[\w-]{11}$/.test(listId) ? listId.slice(2) : null;
+  const url = `https://www.youtube.com/watch?${seed ? `v=${seed}&` : ""}list=${encodeURIComponent(listId)}&hl=en`;
+  try {
+    const r = await fetch(url, { headers: YT_HEADERS });
+    if (r.ok) {
+      const parsed = parseMixPage(await r.text());
+      if (parsed.items.length) return { ...parsed, mix: true };
+    }
+  } catch {}
+  throw new HttpError(404, "Couldn't read that mix. Try again, or use a normal playlist link.");
+}
+
+function initialData(html) {
+  const m = html.match(/(?:var\s+)?ytInitialData\s*=\s*(\{.+?\});\s*<\/script>/s);
+  if (!m) return null;
+  try { return JSON.parse(m[1]); } catch { return null; }
+}
+
+const ytText = (t) => (t && (t.simpleText || (t.runs || []).map((r) => r.text).join(""))) || "";
+
+function parseMixPage(html) {
+  const data = initialData(html);
+  if (!data) return { title: "", items: [] };
+  const items = [];
+  const seen = new Set();
+  let title = "";
+  (function walk(o) {
+    if (!o || typeof o !== "object") return;
+    if (Array.isArray(o)) { for (const x of o) walk(x); return; }
+    const v = o.playlistPanelVideoRenderer;
+    if (v && v.videoId && !seen.has(v.videoId)) {
+      seen.add(v.videoId);
+      items.push({ id: v.videoId, title: ytText(v.title) || "YouTube video", artist: cleanArtist(ytText(v.shortBylineText) || ytText(v.longBylineText)) });
+    }
+    if (!title && o.playlist && typeof o.playlist.title === "string") title = o.playlist.title;
+    for (const k in o) walk(o[k]);
+  })(data);
+  return { title, items };
 }
 
 function parsePlaylistPage(html) {

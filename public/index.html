@@ -722,7 +722,7 @@
     try {
       const u = new URL(v.trim());
       if (!/(^|\.)youtube\.com$/.test(u.hostname) || !u.searchParams.get("list")) return null;
-      if (/^(RD|UL|LL|WL)/.test(u.searchParams.get("list"))) return null;   // mixes and private lists can't be read
+      if (/^(UL|LL|WL)/.test(u.searchParams.get("list"))) return null;   // private lists can't be read
       return u.pathname === "/playlist" || !u.searchParams.get("v") ? "list" : "song-in-list";
     } catch { return null; }
   }
