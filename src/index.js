@@ -183,8 +183,30 @@ async function route(request, env, url) {
 
   if (path === "/api/add" && method === "POST") {
     const b = await body(request);
-    const item = await resolveInput(String(b.input || ""));
     const name = String(b.name || "Someone").trim().slice(0, 24) || "Someone";
+    const input = String(b.input || "").trim();
+
+    const listId = playlistIdFrom(input) || (b.wholeList ? playlistIdFrom(input, true) : null);
+    if (listId) {
+      const pl = await fetchPlaylist(listId);
+      let items = pl.items.slice(0, PLAYLIST_MAX);
+      if (b.shuffle) items = shuffle(items);
+      const { maxpos } = await db.prepare("SELECT MAX(pos) AS maxpos FROM queue").first();
+      const start = (maxpos ?? 0) + 1;
+      const now = Date.now();
+      await db.batch(items.map((it, i) =>
+        db.prepare(`INSERT INTO queue (id, src, title, artist, thumb, needs_title, added_by, added_client, added_at, pos)
+          VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`)
+          .bind(uid(), `https://www.youtube.com/watch?v=${it.id}`, it.title, it.artist,
+            `https://i.ytimg.com/vi/${it.id}/mqdefault.jpg`, name, client, now + i, start + i)
+      ));
+      return json({
+        ok: true, playlist: true, count: items.length, title: pl.title,
+        truncated: pl.items.length > PLAYLIST_MAX || pl.partial,
+      });
+    }
+
+    const item = await resolveInput(input);
     const { maxpos } = await db.prepare("SELECT MAX(pos) AS maxpos FROM queue").first();
     await db.prepare(`INSERT INTO queue (id, src, title, artist, thumb, needs_title, added_by, added_client, added_at, pos)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -410,7 +432,7 @@ async function resolveInput(raw) {
     }
     const id = youtubeId(u);
     if (!id && u.searchParams.get("list") && /youtube\.com$/.test(u.hostname)) {
-      throw new HttpError(400, "That's a playlist link. Open one song and copy its link instead.");
+      throw new HttpError(400, "That playlist link didn't work. Copy it again from YouTube's Share button.");
     }
     if (id) {
       const watch = `https://www.youtube.com/watch?v=${id}`;
@@ -436,6 +458,96 @@ async function resolveInput(raw) {
 
   // Plain text: play the top YouTube result.
   return { src: `ytsearch1:${input}`, title: input, artist: "Top YouTube result", thumb: null, needsTitle: true };
+}
+
+// ---------- YouTube playlists ----------
+
+const PLAYLIST_MAX = 100;
+
+// A link counts as a playlist when it's a /playlist page, or a link with a list
+// but no single video in it. (A watch?v=...&list=... link still adds just that song.)
+function playlistIdFrom(input, evenWithVideo = false) {
+  if (!/^https?:\/\//i.test(input)) return null;
+  let u;
+  try { u = new URL(input); } catch { return null; }
+  if (!/(^|\.)youtube\.com$/.test(u.hostname)) return null;
+  const list = u.searchParams.get("list");
+  if (!list || !/^[\w-]{10,}$/.test(list)) return null;
+  if (evenWithVideo || u.pathname === "/playlist" || !u.searchParams.get("v")) return list;
+  return null;
+}
+
+function shuffle(a) {
+  a = a.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+const YT_HEADERS = {
+  "accept-language": "en-AU,en;q=0.9",
+  "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+  cookie: "SOCS=CAI; CONSENT=YES+",
+};
+
+async function fetchPlaylist(listId) {
+  if (/^(RD|UL|LL|WL)/.test(listId)) {
+    throw new HttpError(400, "That's a YouTube mix or a private list, which can't be read. Use a normal playlist link (Share, then Copy link).");
+  }
+  // 1) The playlist page itself (up to ~100 songs).
+  try {
+    const r = await fetch(`https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}&hl=en`, { headers: YT_HEADERS });
+    if (r.ok) {
+      const parsed = parsePlaylistPage(await r.text());
+      if (parsed.items.length) return parsed;
+    }
+  } catch {}
+  // 2) Fallback: YouTube's official feed (only the first 15 songs).
+  try {
+    const r = await fetch(`https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(listId)}`, { headers: YT_HEADERS });
+    if (r.ok) {
+      const parsed = parsePlaylistFeed(await r.text());
+      if (parsed.items.length) return { ...parsed, partial: true };
+    }
+  } catch {}
+  throw new HttpError(404, "Couldn't read that playlist. Check it's Public or Unlisted, not Private.");
+}
+
+function parsePlaylistPage(html) {
+  const m = html.match(/(?:var\s+)?ytInitialData\s*=\s*(\{.+?\});\s*<\/script>/s);
+  if (!m) return { title: "", items: [] };
+  let data;
+  try { data = JSON.parse(m[1]); } catch { return { title: "", items: [] }; }
+  const text = (t) => (t && (t.simpleText || (t.runs || []).map((r) => r.text).join(""))) || "";
+  const items = [];
+  const seen = new Set();
+  let title = "";
+  (function walk(o) {
+    if (!o || typeof o !== "object") return;
+    if (Array.isArray(o)) { for (const x of o) walk(x); return; }
+    const v = o.playlistVideoRenderer;
+    if (v && v.videoId && !seen.has(v.videoId) && v.isPlayable !== false) {
+      seen.add(v.videoId);
+      items.push({ id: v.videoId, title: text(v.title) || "YouTube video", artist: cleanArtist(text(v.shortBylineText)) });
+    }
+    if (!title && o.playlistMetadataRenderer) title = o.playlistMetadataRenderer.title || "";
+    if (!title && o.playlistHeaderRenderer) title = text(o.playlistHeaderRenderer.title);
+    for (const k in o) walk(o[k]);
+  })(data);
+  return { title, items };
+}
+
+function parsePlaylistFeed(xml) {
+  const unesc = (s) => s.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  const title = unesc((xml.match(/<title>([^<]*)<\/title>/) || [])[1] || "");
+  const items = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].map(([, e]) => ({
+    id: (e.match(/<yt:videoId>([\w-]{11})<\/yt:videoId>/) || [])[1],
+    title: unesc((e.match(/<title>([^<]*)<\/title>/) || [])[1] || "YouTube video"),
+    artist: cleanArtist(unesc((e.match(/<name>([^<]*)<\/name>/) || [])[1] || "")),
+  })).filter((x) => x.id);
+  return { title, items };
 }
 
 // ---------- stream relay for the browser player ----------

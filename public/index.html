@@ -236,6 +236,10 @@
   .add-row .btn { min-height: 56px; padding: 0 24px; border-radius: 14px; background: var(--petrol); color: #fff; }
   .add-row .btn:hover:not(:disabled) { background: #264553; }
   .hint { margin: 0; font-size: 0.9rem; color: var(--muted); }
+  .shuffle { display: flex; align-items: center; gap: 8px; font-size: 0.92rem; font-weight: 600; cursor: pointer; }
+  .shuffle[hidden] { display: none; }
+  .shuffle + .shuffle { margin-top: -4px; }
+  .shuffle input { width: 18px; height: 18px; accent-color: var(--petrol); }
   .hint button { background: none; border: 0; padding: 0; color: var(--ink); text-decoration: underline; cursor: pointer; font-weight: 600; }
   .name-row { display: grid; grid-template-columns: auto minmax(0, 220px); gap: 10px; align-items: center; }
   .name-row[hidden], .linkish[hidden], .recent[hidden] { display: none; }
@@ -391,7 +395,9 @@
         <input id="addIn" placeholder="Paste a YouTube link, or type a song" autocomplete="off" enterkeyhint="send">
         <button class="btn" type="submit" id="addBtn">Add</button>
       </div>
-      <p class="hint" id="hint">YouTube and YouTube Music links both work.</p>
+      <label class="shuffle" id="wholeRow" hidden><input type="checkbox" id="wholeIn"> Add the whole playlist this song is from</label>
+      <label class="shuffle" id="shuffleRow" hidden><input type="checkbox" id="shuffleIn"> Shuffle the playlist before adding it</label>
+      <p class="hint" id="hint">YouTube and YouTube Music links both work, playlists too.</p>
     </form>
 
     <div>
@@ -707,10 +713,31 @@
     $("nameRow").hidden = !!name;
     $("hint").innerHTML = name
       ? `Adding as <strong>${esc(name)}</strong>. <button type="button" id="changeName">Change</button>`
-      : "YouTube and YouTube Music links both work.";
+      : "YouTube and YouTube Music links both work, playlists too.";
     const c = $("changeName");
     if (c) c.addEventListener("click", () => { name = ""; $("nameIn").value = ""; updateNameUi(); $("nameIn").focus(); });
   }
+  // "list": a playlist link; "song-in-list": a song link that also names its playlist; null: anything else.
+  function linkKind(v) {
+    try {
+      const u = new URL(v.trim());
+      if (!/(^|\.)youtube\.com$/.test(u.hostname) || !u.searchParams.get("list")) return null;
+      if (/^(RD|UL|LL|WL)/.test(u.searchParams.get("list"))) return null;   // mixes and private lists can't be read
+      return u.pathname === "/playlist" || !u.searchParams.get("v") ? "list" : "song-in-list";
+    } catch { return null; }
+  }
+  function looksLikePlaylist(v) {
+    const k = linkKind(v);
+    return k === "list" || (k === "song-in-list" && $("wholeIn").checked);
+  }
+  function updateListOptions() {
+    const k = linkKind($("addIn").value);
+    $("wholeRow").hidden = k !== "song-in-list";
+    $("shuffleRow").hidden = !looksLikePlaylist($("addIn").value);
+  }
+  $("addIn").addEventListener("input", updateListOptions);
+  $("wholeIn").addEventListener("change", updateListOptions);
+
   $("addForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const input = $("addIn").value.trim();
@@ -721,9 +748,21 @@
     }
     if (!input) { $("addIn").focus(); return; }
     $("addBtn").disabled = true;
-    const r = await act(() => api("/add", { method: "POST", body: { input, name } }));
+    const isList = looksLikePlaylist(input);
+    if (isList) toast("Reading the playlist…");
+    const r = await act(() => api("/add", { method: "POST", body: { input, name, shuffle: isList && $("shuffleIn").checked, wholeList: isList } }));
     $("addBtn").disabled = false;
-    if (r) { $("addIn").value = ""; toast(`Added "${r.title}".`); }
+    if (r) {
+      $("addIn").value = "";
+      $("wholeIn").checked = false;
+      updateListOptions();
+      if (r.playlist) {
+        const what = r.title ? ` from "${r.title}"` : "";
+        toast(`Added ${r.count} ${r.count === 1 ? "song" : "songs"}${what}.` + (r.truncated ? " That's as many as could be read in one go." : ""));
+      } else {
+        toast(`Added "${r.title}".`);
+      }
+    }
   });
 
   // ---------- radio ----------
